@@ -43,7 +43,7 @@ def build_chain():
     ])
 
     llm = ChatGroq(
-        model="llama-3.3-70b-versatile",
+        model="qwen/qwen3.8-27b",
         temperature=0,
         max_tokens=None,
         timeout=None,
