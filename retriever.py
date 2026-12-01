@@ -5,6 +5,7 @@ Builds a merged retriever across all three Chroma collections:
 - guides  : PDF guide chunks (RecursiveCharacterTextSplitter applied at ingest)
 """
 import os
+import shutil
 from pathlib import Path
 
 from langchain_chroma import Chroma
@@ -29,6 +30,23 @@ def _get_store(collection_name: str, embeddings: HuggingFaceEmbeddings) -> Chrom
     )
 
 
+def _needs_rebuild(embeddings: HuggingFaceEmbeddings) -> bool:
+    store_path = Path(CHROMA_DIR)
+    if not store_path.exists():
+        return True
+    try:
+        faq_store = _get_store("faq", embeddings)
+        tickets_store = _get_store("tickets", embeddings)
+        guides_store = _get_store("guides", embeddings)
+        return (
+            faq_store._collection.count() == 0
+            or tickets_store._collection.count() == 0
+            or guides_store._collection.count() == 0
+        )
+    except Exception:
+        return True
+
+
 def build_retriever(
     k_faq: int = 3,
     k_tickets: int = 3,
@@ -39,15 +57,10 @@ def build_retriever(
     try:
         embeddings = HuggingFaceEmbeddings(model_name=EMBED_MODEL)
 
-        faq_store = _get_store("faq", embeddings)
-        tickets_store = _get_store("tickets", embeddings)
-        guides_store = _get_store("guides", embeddings)
-
-        if faq_store._collection.count() == 0:
+        if _needs_rebuild(embeddings):
+            shutil.rmtree(CHROMA_DIR, ignore_errors=True)
             run_ingest_faq()
-        if tickets_store._collection.count() == 0:
             run_ingest_tickets()
-        if guides_store._collection.count() == 0:
             run_ingest_pdf()
 
         faq_store = _get_store("faq", embeddings)
