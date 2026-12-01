@@ -1,7 +1,5 @@
-import logging
 import os
 import sqlite3
-import tempfile
 from pathlib import Path
 
 import pandas as pd
@@ -12,21 +10,16 @@ from langchain_core.runnables import RunnableLambda
 from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-logger = logging.getLogger(__name__)
-
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
 EMBED_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
 
 def _load_faq_docs() -> list[Document]:
-    csv_path = DATA_DIR / "faq.csv"
-    df = pd.read_csv(csv_path)
+    df = pd.read_csv(DATA_DIR / "faq.csv")
     docs: list[Document] = []
     for _, row in df.iterrows():
-        question = str(row.get("question", "")).strip()
-        answer = str(row.get("answer", "")).strip()
-        content = f"Q: {question}\nA: {answer}".strip()
+        content = f"Q: {str(row.get('question', '')).strip()}\nA: {str(row.get('answer', '')).strip()}".strip()
         if content:
             docs.append(
                 Document(
@@ -42,8 +35,7 @@ def _load_faq_docs() -> list[Document]:
 
 
 def _load_ticket_docs() -> list[Document]:
-    db_path = DATA_DIR / "tickets.db"
-    conn = sqlite3.connect(str(db_path))
+    conn = sqlite3.connect(str(DATA_DIR / "tickets.db"))
     conn.row_factory = sqlite3.Row
     try:
         rows = conn.execute(
@@ -75,8 +67,7 @@ def _load_ticket_docs() -> list[Document]:
 
 
 def _load_guide_docs() -> list[Document]:
-    pdf_path = DATA_DIR / "telecom_guide.pdf"
-    loader = PyPDFLoader(str(pdf_path))
+    loader = PyPDFLoader(str(DATA_DIR / "telecom_guide.pdf"))
     pages = loader.load()
     splitter = RecursiveCharacterTextSplitter(
         chunk_size=600,
@@ -95,27 +86,6 @@ def _load_guide_docs() -> list[Document]:
     return chunks
 
 
-def _build_collection_store(
-    docs: list[Document],
-    embeddings: HuggingFaceEmbeddings,
-    collection_name: str,
-    store_dir: Path,
-) -> Chroma | None:
-    if not docs:
-        print(f"[RETRIEVER] Skipping '{collection_name}': 0 documents.")
-        return None
-
-    store_dir.mkdir(parents=True, exist_ok=True)
-    store = Chroma.from_documents(
-        documents=docs,
-        embedding=embeddings,
-        collection_name=collection_name,
-        persist_directory=str(store_dir),
-    )
-    print(f"[RETRIEVER] Indexed {len(docs)} docs into '{collection_name}'.")
-    return store
-
-
 def build_retriever(
     k_faq: int = 3,
     k_tickets: int = 3,
@@ -124,43 +94,53 @@ def build_retriever(
     os.environ["TRANSFORMERS_VERBOSITY"] = "error"
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
-    print("[RETRIEVER] Loading embedding model...")
     embeddings = HuggingFaceEmbeddings(
         model_name=EMBED_MODEL,
         model_kwargs={"device": "cpu"},
     )
 
-    tmp_root = Path(tempfile.mkdtemp(prefix="chroma_rag_"))
-
     faq_docs = _load_faq_docs()
     ticket_docs = _load_ticket_docs()
     guide_docs = _load_guide_docs()
 
-    faq_store = _build_collection_store(faq_docs, embeddings, "faq", tmp_root / "faq")
-    tickets_store = _build_collection_store(
-        ticket_docs, embeddings, "tickets", tmp_root / "tickets"
+    # Omitting persist_directory keeps collections in memory so disk HNSW files cannot go missing
+    faq_store = (
+        Chroma.from_documents(documents=faq_docs, embedding=embeddings, collection_name="faq")
+        if faq_docs
+        else None
     )
-    guides_store = _build_collection_store(
-        guide_docs, embeddings, "guides", tmp_root / "guides"
+    tickets_store = (
+        Chroma.from_documents(
+            documents=ticket_docs, embedding=embeddings, collection_name="tickets"
+        )
+        if ticket_docs
+        else None
+    )
+    guides_store = (
+        Chroma.from_documents(
+            documents=guide_docs, embedding=embeddings, collection_name="guides"
+        )
+        if guide_docs
+        else None
     )
 
     faq_retriever = (
         faq_store.as_retriever(search_kwargs={"k": max(1, min(k_faq, len(faq_docs)))})
-        if faq_store and faq_docs
+        if faq_store
         else None
     )
     tickets_retriever = (
         tickets_store.as_retriever(
             search_kwargs={"k": max(1, min(k_tickets, len(ticket_docs)))}
         )
-        if tickets_store and ticket_docs
+        if tickets_store
         else None
     )
     guides_retriever = (
         guides_store.as_retriever(
             search_kwargs={"k": max(1, min(k_guides, len(guide_docs)))}
         )
-        if guides_store and guide_docs
+        if guides_store
         else None
     )
 
@@ -172,7 +152,6 @@ def build_retriever(
             results.extend(tickets_retriever.invoke(query))
         if guides_retriever:
             results.extend(guides_retriever.invoke(query))
-        print(f"[RETRIEVER] Query '{query}' -> {len(results)} docs retrieved.")
         return results
 
     return RunnableLambda(retrieve)
