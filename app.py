@@ -1,11 +1,17 @@
 import os
+
 os.environ["TRANSFORMERS_VERBOSITY"] = "error"
 
 import streamlit as st
 from dotenv import load_dotenv
-from rag_chain import build_chain
 
 load_dotenv()
+
+for key in ("GROQ_API_KEY", "GROQ_MODEL", "HF_TOKEN"):
+    if key in st.secrets and st.secrets[key]:
+        os.environ[key] = str(st.secrets[key])
+
+from rag_chain import build_chain
 
 SAMPLE_QUESTIONS = [
     "Why is my mobile internet so slow?",
@@ -24,9 +30,11 @@ st.set_page_config(
     layout="centered",
 )
 
-@st.cache_resource
+
+@st.cache_resource(show_spinner="Initializing knowledge base and assistant...")
 def get_chain():
     return build_chain()
+
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
@@ -36,7 +44,7 @@ if "pending_question" not in st.session_state:
 # ── Sidebar ──────────────────────────────────────────────────────────────────
 with st.sidebar:
     st.title("📡 Telecom Support")
-    st.caption("Powered by RAG · Qwen3-32B on Groq")
+    st.caption("Powered by RAG · Groq")
     st.divider()
 
     st.markdown("**Sample questions**")
@@ -48,6 +56,8 @@ with st.sidebar:
     st.divider()
     if st.button("🗑️ Clear conversation", use_container_width=True):
         st.session_state.messages = []
+        st.session_state.pending_question = None
+        st.rerun()
 
 # ── Main ─────────────────────────────────────────────────────────────────────
 st.title("Customer Care Assistant")
@@ -57,7 +67,6 @@ for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
         st.markdown(msg["content"])
 
-# Resolve question from chat input or sidebar button click
 question = st.chat_input("Describe your issue…")
 if st.session_state.pending_question:
     question = st.session_state.pending_question
@@ -69,7 +78,15 @@ if question:
         st.markdown(question)
 
     with st.chat_message("assistant"):
-        chain = get_chain()
-        response = st.write_stream(chain.stream(question))
-
-    st.session_state.messages.append({"role": "assistant", "content": response})
+        try:
+            chain = get_chain()
+            response = st.write_stream(chain.stream(question))
+            st.session_state.messages.append({"role": "assistant", "content": response})
+        except Exception as exc:
+            error_msg = (
+                "Sorry, I ran into a problem generating a response. "
+                "Please try again or call 611 / use the MyTelecom app."
+            )
+            st.error(error_msg)
+            st.caption(f"Details: {exc}")
+            st.session_state.messages.append({"role": "assistant", "content": error_msg})
